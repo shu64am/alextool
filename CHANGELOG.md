@@ -1,5 +1,11 @@
 # AlexTool — Changelog
 
+## v1.2.40 (Build 61)
+
+- Aincrad getkey: switched to the new `aincradmod.com` gateway after the old `aincradmods.com` domain was suspended.
+- Replaced the obfuscated `0.js` with a clean, self-contained key script: resolves the current token URL from the config worker, retries Cloudflare verification, extracts the key from the result page, and handles password/continue gateways.
+- Removed the native request interceptor that prevented Cloudflare's managed challenge from completing.
+
 ## v1.2.31 (Build 52)
 
 - Security hardening: full code obfuscation enabled (decompiled code is unreadable), anti-debugger protection added, and debug flag disabled in release builds.

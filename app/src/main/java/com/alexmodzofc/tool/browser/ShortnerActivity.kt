@@ -17,7 +17,6 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -61,7 +60,7 @@ class ShortnerActivity : Activity() {
             override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) { injectedExtensionUrl = null }
             override fun onPageFinished(v: WebView, url: String) {
                 CookieManager.getInstance().flush()
-                if (Uri.parse(url).host?.equals("aincradmods.com", true) == true && injectedExtensionUrl != url) {
+                if (isAincradHost(Uri.parse(url).host) && injectedExtensionUrl != url) {
                     injectedExtensionUrl = url
                     runCatching {
                         val script = assets.open("shortner/0.js").bufferedReader().use { it.readText() }
@@ -74,8 +73,6 @@ class ShortnerActivity : Activity() {
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceError) {
                 if (r.isForMainFrame) Toast.makeText(this@ShortnerActivity, "Network error, tap again", Toast.LENGTH_SHORT).show()
             }
-            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? =
-                AincredKeySession.intercept(r) ?: super.shouldInterceptRequest(v, r)
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val scheme = r.url.scheme?.lowercase() ?: return true
                 if (scheme in setOf("http", "https", "about", "file", "data", "blob")) return false
@@ -130,6 +127,14 @@ class ShortnerActivity : Activity() {
     }
 
     private fun showPortal() { portal.visibility = View.VISIBLE }
+
+    private fun isAincradHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "aincradmod.com" || h.endsWith(".aincradmod.com") ||
+            h == "aincradmods.com" || h.endsWith(".aincradmods.com") ||
+            h == "zxi-file-loader.ah4734536.workers.dev"
+    }
+
     private fun brandExtensionUiScript(): String = """
         (function(){
           if(window.__alexBrandObserver)return;
