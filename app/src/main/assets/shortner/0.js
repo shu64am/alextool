@@ -24,6 +24,10 @@
     strongKeyRe: /AINCRAD(?:-CLIENT|(?:-[A-Z0-9]{3,}){2,})/i,
     weakKeyRe: /AINCRAD-[A-Z0-9]{8,}/i,
     challengeRe: /just a moment|performing security verification|enable javascript and cookies|attention required/i,
+    // Aincrad publishes this key in its own Telegram when the getkey ad
+    // provider is unavailable ("If you're having trouble obtaining a key").
+    fallbackKey: 'AINCRAD-CLIENT',
+    anomalyRe: /an anomaly\s*\(?\d*\)?\s*was detected|please start over/i,
     telegram: 'https://t.me/alexmodzofc',
     brand: 'THE ALEX MODZ',
     retryDelay: 2000,
@@ -76,7 +80,10 @@
     var match = textOf(value).match(
       /(?:your\s*key|key)\s*(?:is|:|=)\s*([A-Za-z0-9][A-Za-z0-9._:-]{5,80})/i
     );
-    return match ? match[1] : '';
+    if (!match) return '';
+    // Ignore prose such as "the key is detected automatically": a real key
+    // contains a digit or is long enough to be unambiguous.
+    return (/[0-9]/.test(match[1]) || match[1].length >= 12) ? match[1] : '';
   }
 
   function keyFromValue(value) {
@@ -206,6 +213,22 @@
         return;
       }
 
+      // Aincrad shows this when the vplink/ad step could not be completed.
+      var bodyText = document.body
+        ? (document.body.innerText || document.body.textContent || '')
+        : '';
+      if (CONFIG.anomalyRe.test(bodyText)) {
+        clearInterval(state.domTimer);
+        state.domTimer = 0;
+        showError(
+          'Key service unavailable',
+          'Aincrad rejected this session ("an anomaly was detected"). ' +
+          'The getkey ad provider is currently down, so use Aincrad\'s official fallback key.',
+          '', true
+        );
+        return;
+      }
+
       // Keep advancing multi-step gateways while we wait for the key.
       if (interactive && ++ticks % 3 === 0) {
         autoInteract();
@@ -215,7 +238,12 @@
         clearInterval(state.domTimer);
         state.domTimer = 0;
         if (!state.key) {
-          showError('Key not found', 'The key did not appear. Tap Retry to try again.');
+          showError(
+            'Key not found',
+            'The key did not appear. The getkey ad provider may be down - ' +
+            'you can use Aincrad\'s official fallback key.',
+            '', true
+          );
         }
       }
     }, 1000);
@@ -305,6 +333,27 @@
         return;
       }
 
+      if (CONFIG.anomalyRe.test(textOf(pageHtml))) {
+        showError(
+          'Key service unavailable',
+          'Aincrad rejected this session ("an anomaly was detected"). ' +
+          'The getkey ad provider is currently down, so use Aincrad\'s official fallback key.',
+          '', true
+        );
+        return;
+      }
+
+      // A page that already carries its own token is the live session. Never
+      // replace it with the worker's shared token (that token is often stale
+      // and Aincrad answers it with "an anomaly was detected").
+      if (currentToken()) {
+        closeOverlay();
+        showToast('Complete the steps if shown - the key will appear automatically');
+        watchDom(true);
+        autoInteract();
+        return;
+      }
+
       showStatus('Connecting to key service…');
       var tokenUrl = await getTokenUrl();
 
@@ -312,7 +361,7 @@
         // We are already on the token page: never cover it with a blocking
         // overlay, because ad/verification gates may need a real tap.
         closeOverlay();
-        showToast('Complete the steps if shown - the key is detected automatically');
+        showToast('Complete the steps if shown - the key will appear automatically');
         watchDom(true);
         autoInteract();
         return;
@@ -370,7 +419,7 @@
           return;
         } catch (e) { /* fall through to the error card */ }
       }
-      showError('Connection error', error && error.message ? error.message : String(error));
+      showError('Connection error', error && error.message ? error.message : String(error), '', true);
     } finally {
       state.running = false;
     }
@@ -461,7 +510,7 @@
       '<style>@keyframes __alexSpin{to{transform:rotate(360deg)}}</style>';
   }
 
-  function showError(title, message, tokenUrl) {
+  function showError(title, message, tokenUrl, withFallback) {
     var card = resetCard();
     if (!card) return;
     card.innerHTML = '' +
@@ -472,6 +521,7 @@
       '<p style="margin:0;color:#9aa7bd;font-size:14px">' + message + '</p>' +
       button('Retry', '__alexRetry') +
       (tokenUrl ? button('Open key page', '__alexOpen') : '') +
+      (withFallback ? button('Use official key', '__alexFallback') : '') +
       button('Close', '__alexClose');
     card.querySelector('#__alexRetry').onclick = function () {
       closeOverlay();
@@ -479,6 +529,11 @@
     };
     if (tokenUrl) {
       card.querySelector('#__alexOpen').onclick = function () { location.href = tokenUrl; };
+    }
+    if (withFallback) {
+      card.querySelector('#__alexFallback').onclick = function () {
+        showKey(CONFIG.fallbackKey, { fallback: true });
+      };
     }
     card.querySelector('#__alexClose').onclick = closeOverlay;
   }
@@ -518,8 +573,9 @@
     }
   }
 
-  function showKey(key) {
+  function showKey(key, meta) {
     if (!key) return;
+    var isFallback = !!(meta && meta.fallback);
     state.key = key;
     if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = 0; }
     if (state.domTimer) { clearInterval(state.domTimer); state.domTimer = 0; }
@@ -531,13 +587,18 @@
       '<div style="font-size:34px;line-height:1;margin-bottom:12px">🔑</div>' +
       '<div style="font-size:12px;letter-spacing:.18em;color:#7dd3fc;font-weight:700">' +
       CONFIG.brand + '</div>' +
-      '<h2 style="margin:10px 0 6px;font-size:22px">Key received</h2>' +
-      '<p style="margin:0;color:#9aa7bd;font-size:14px">Copy the key and enter it in Aincrad.</p>' +
+      '<h2 style="margin:10px 0 6px;font-size:22px">' +
+      (isFallback ? 'Official key' : 'Key received') + '</h2>' +
+      '<p style="margin:0;color:#9aa7bd;font-size:14px">' +
+      (isFallback
+        ? 'The getkey ad service is down. This is Aincrad\'s official fallback key (unlimited devices).'
+        : 'Copy the key and enter it in Aincrad.') + '</p>' +
       '<div style="margin:18px 0 8px;padding:14px 12px;border-radius:12px;' +
       'background:#05070c;border:1px solid #1e2a44;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' +
       'font-size:17px;font-weight:700;color:#7dd3fc;word-break:break-all">' +
       key.replace(/[<>&]/g, '') + '</div>' +
-      '<div style="color:#7c8aa5;font-size:12px;margin-bottom:14px">Expires ' + formatExpiry() + '</div>' +
+      '<div style="color:#7c8aa5;font-size:12px;margin-bottom:14px">' +
+      (isFallback ? 'Unlimited devices · no expiry' : 'Expires ' + formatExpiry()) + '</div>' +
       button('Copy key', '__alexCopy') +
       button('Close', '__alexClose') +
       '<p style="margin:14px 0 0;color:#64748b;font-size:12px">Telegram: ' +

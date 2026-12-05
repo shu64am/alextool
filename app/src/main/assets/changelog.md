@@ -1,5 +1,11 @@
 # AlexTool — Changelog
 
+## v1.2.41 (Build 62)
+
+- Aincrad getkey: the script now trusts the token the page already carries and never replaces a fresh session with the worker's shared (often already-used) token, which Aincrad answers with "An anomaly was detected".
+- When the getkey ad provider is unavailable, the result screen offers Aincrad's official fallback key `AINCRAD-CLIENT` (unlimited devices) instead of a dead end.
+- Hardened key extraction so prose such as "the key is detected automatically" is no longer mistaken for a key.
+
 ## v1.2.40 (Build 61)
 
 - Aincrad getkey: switched to the new `aincradmod.com` gateway after the old `aincradmods.com` domain was suspended.
