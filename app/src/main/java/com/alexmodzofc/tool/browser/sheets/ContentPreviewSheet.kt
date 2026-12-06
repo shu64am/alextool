@@ -163,7 +163,7 @@ internal fun ContentPreviewSheet(request: ContentPreviewRequest, activity: MainA
                         Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.link_open_in_new_tab), tint = colors.iconTint)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
-                        Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = stringResource(R.string.close_tab), tint = Color.White)
+                        Icon(androidx.compose.material.icons.Icons.Filled.Close, contentDescription = stringResource(R.string.close_tab), tint = colors.iconTint)
                     }
                 }
             }

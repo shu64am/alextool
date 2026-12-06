@@ -1,5 +1,10 @@
 # AlexTool — Changelog
 
+## v1.2.46 (Build 67)
+
+- Fixed the Split layout's bottom navigation row being squeezed behind the system navigation bar on devices that use 3-button navigation.
+- Fixed the preview window's close button being invisible in the light theme.
+
 ## v1.2.45 (Build 66)
 
 - Removed an obsolete extra tool along with its menu entry, screen, assets and all related code.

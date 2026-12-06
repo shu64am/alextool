@@ -340,8 +340,8 @@ private fun BottomNavBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
             .graphicsLayer { translationY = state.bottomBarFraction * state.bottomBarFullHeightPx }
+            .background(colors.surface)
             .onGloballyPositioned { coordinates ->
                 val h = coordinates.size.height
                 if (h > 0 && state.bottomBarFullHeightPx != h) {
@@ -349,8 +349,12 @@ private fun BottomNavBar(
                     activity.updateMainContentInsets()
                 }
             }
-            .background(colors.surface)
-            .padding(bottom = with(density) { navBarPaddingPx.toDp() }),
+            // The navigation-bar inset is extra space *below* the 52dp button row, not part
+            // of it. The old order (height(52) then padding(bottom = inset)) squeezed the
+            // buttons into 52dp minus the inset, which clipped them completely on 3-button
+            // navigation devices in Split layout.
+            .padding(bottom = with(density) { navBarPaddingPx.toDp() })
+            .height(52.dp),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly
     ) {
         NavIconButton(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), enabled = state.canGoBack) { activity.navGoBack() }
