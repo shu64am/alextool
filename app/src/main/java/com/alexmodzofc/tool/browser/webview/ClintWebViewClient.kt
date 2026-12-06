@@ -465,7 +465,7 @@ class AlexToolWebViewClient(
         val quiverGuardEnabled = prefs.getBoolean("quiver_guard_enabled", false)
         // AlexTool Tooling deep links — mirror the reference toolkit's navigateTo():
         // a main-frame request carrying `alextrick=...` (on any host, e.g.
-        // `https://vplink.in/links?alextrick=...`) is decoded and the wrapped
+        // `https://example.com/links?alextrick=...`) is decoded and the wrapped
         // target is loaded directly into this WebView with Referer/Origin
         // headers. Returning a canned empty response here cancels the network
         // request before it ever reaches the origin server, so the user never
