@@ -38,6 +38,8 @@
     startedAt: 0,
     clickedContinue: false,
     warnedPending: false,
+    aliasReported: false,
+    networkTapped: false,
     overlay: null,
     key: '',
     toast: null
@@ -337,9 +339,74 @@
     return null;
   }
 
+  // Aincrad's loader state contains the shortlink it created. Handing the
+  // alias to the native layer lets it prepare the claim URL after the ad
+  // window that Aincrad expects has elapsed.
+  function reportAliasFrom(text) {
+    if (state.aliasReported || !text) return;
+    var match = String(text).match(/vplink\.in(?:\\?\/)([A-Za-z0-9_-]{3,40})/);
+    if (!match) return;
+    state.aliasReported = true;
+    try {
+      if (window.__AlexBridge && typeof window.__AlexBridge.alias === 'function') {
+        window.__AlexBridge.alias(match[1]);
+      }
+    } catch (e) { /* bridge is optional outside the app */ }
+  }
+
+  function reportAlias() {
+    if (state.aliasReported) return;
+    var html = document.documentElement ? document.documentElement.innerHTML : '';
+    reportAliasFrom(html);
+  }
+
+  // The shortlink is created by a fetch to /getkey.data; watch its response so
+  // the claim timer starts even if the page navigates away immediately.
+  function tapNetwork() {
+    if (state.networkTapped) return;
+    state.networkTapped = true;
+
+    var originalFetch = window.fetch;
+    if (typeof originalFetch === 'function') {
+      window.fetch = function () {
+        var promise = originalFetch.apply(this, arguments);
+        try {
+          promise.then(function (response) {
+            try {
+              if (response && response.clone && /getkey\.data/.test(response.url || '')) {
+                response.clone().text().then(reportAliasFrom).catch(function () {});
+              }
+            } catch (e) { /* ignore */ }
+          }).catch(function () {});
+        } catch (e) { /* ignore */ }
+        return promise;
+      };
+    }
+
+    try {
+      var open = XMLHttpRequest.prototype.open;
+      var send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__alexUrl = url;
+        return open.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function () {
+        var xhr = this;
+        xhr.addEventListener('load', function () {
+          try {
+            if (/getkey\.data/.test(xhr.__alexUrl || '')) reportAliasFrom(xhr.responseText);
+          } catch (e) { /* ignore */ }
+        });
+        return send.apply(this, arguments);
+      };
+    } catch (e) { /* XMLHttpRequest is optional */ }
+  }
+
   function tick() {
     var key = extractFromDom();
     if (key) { showKey(key); return; }
+
+    reportAlias();
 
     if (CONFIG.anomalyRe.test(bodyText())) {
       if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = 0; }
@@ -362,7 +429,7 @@
       }
     } else if (status === 'pending' && !state.warnedPending) {
       state.warnedPending = true;
-      showToast('Finish the step in the other tab — the key will appear here automatically.');
+      showToast('Preparing your key — this takes about a minute.');
     }
 
     if (Date.now() - state.startedAt > CONFIG.watchMs) {
@@ -384,6 +451,8 @@
     var key = extractFromDom();
     if (key) { showKey(key); return; }
 
+    tapNetwork();
+
     // Worker host fallback: follow the plain-text URL once.
     var host = String(location.host || '').toLowerCase();
     if (host === 'zxi-file-loader.ah4734536.workers.dev') {
@@ -393,6 +462,7 @@
     }
 
     // Do we already have a terminal state?
+    reportAlias();
     var status = statusOf();
     if (status === 'anomaly') {
       showError(
@@ -404,7 +474,7 @@
       return;
     }
     if (status === 'pending') {
-      showToast('Finish the step in the other tab — the key will appear here automatically.');
+      showToast('Preparing your key — this takes about a minute.');
       state.warnedPending = true;
     }
     if (status === 'no_session') {
@@ -419,11 +489,11 @@
   }
 
   window.__alexAincradKey = {
-    run: function () { closeOverlay(); state.startedAt = Date.now(); state.clickedContinue = false; state.warnedPending = false; start(); },
+    run: function () { closeOverlay(); state.startedAt = Date.now(); state.clickedContinue = false; state.warnedPending = false; state.aliasReported = false; start(); },
     extractKey: extractKey,
     showKey: showKey,
     status: statusOf,
-    version: '2.1.0'
+    version: '2.2.0'
   };
 
   if (document.readyState === 'loading') {

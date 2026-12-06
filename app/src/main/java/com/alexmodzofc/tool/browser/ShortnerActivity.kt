@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -26,6 +27,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Standalone port of the reference Shortner_1.0 activity.
@@ -48,6 +57,16 @@ class ShortnerActivity : Activity() {
     private var pendingPermissionRequest: PermissionRequest? = null
     private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
 
+    /**
+     * Aincrad only releases the key through the destination vplink stored for
+     * the shortlink, and only after the ad step has been observed for roughly
+     * 70 seconds. We therefore remember the alias, arm a timer, and then open
+     * that destination ourselves.
+     */
+    private val claimScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var claimJob: Job? = null
+    private var claimedAlias: String? = null
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         root = FrameLayout(this)
@@ -55,6 +74,7 @@ class ShortnerActivity : Activity() {
         // The Shortner home UI is intentionally not shown. This screen is
         // the single direct extension/key flow.
         root.addView(portal, FrameLayout.LayoutParams(-1, -1))
+        portal.addJavascriptInterface(AliasBridge(), "__AlexBridge")
         setContentView(root)
         showPortal()
         startKeySession()
@@ -109,11 +129,17 @@ class ShortnerActivity : Activity() {
     private fun createClient(isPopup: Boolean) = object : WebViewClient() {
         override fun onPageStarted(v: WebView, url: String, icon: Bitmap?) {
             if (!isPopup) injectedExtensionUrl = null
+            maybeAliasFromUrl(url)
         }
 
         override fun onPageFinished(v: WebView, url: String) {
             CookieManager.getInstance().flush()
+            maybeAliasFromUrl(url)
             injectKeyScript(v, url, dedupe = !isPopup)
+        }
+
+        override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
+            maybeAliasFromUrl(url)
         }
 
         override fun onReceivedError(v: WebView, r: WebResourceRequest, e: android.webkit.WebResourceError) {
@@ -124,7 +150,10 @@ class ShortnerActivity : Activity() {
 
         override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
             val scheme = r.url.scheme?.lowercase() ?: return true
-            if (scheme in setOf("http", "https", "about", "file", "data", "blob")) return false
+            if (scheme in setOf("http", "https", "about", "file", "data", "blob")) {
+                maybeAliasFromUrl(r.url.toString())
+                return false
+            }
             runCatching { startActivity(Intent(Intent.ACTION_VIEW, r.url)) }
             return true
         }
@@ -193,6 +222,66 @@ class ShortnerActivity : Activity() {
             }
             (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
             Toast.makeText(this@ShortnerActivity, "Downloading…", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /* --------------------------- key claim ----------------------------- */
+
+    /**
+     * Called from page navigation and from 0.js. Aincrad's loader is on
+     * `pending` until vplink is satisfied that the ad step was shown, so the
+     * claim is scheduled a little over a minute after the shortlink appears.
+     */
+    private fun maybeAliasFromUrl(url: String?) {
+        if (url.isNullOrEmpty() || !url.contains("vplink.in")) return
+        val alias = ALIAS_RE.find(url)?.groupValues?.getOrNull(1) ?: return
+        requestKeyClaim(alias)
+    }
+
+    private fun requestKeyClaim(alias: String) {
+        val clean = alias.trim().trim('/')
+        if (clean.isEmpty() || clean.length > 40) return
+        if (!clean.all { it.isLetterOrDigit() || it == '_' || it == '-' }) return
+        if (clean == claimedAlias) return
+        claimedAlias = clean
+        claimJob?.cancel()
+        claimJob = claimScope.launch {
+            Toast.makeText(
+                this@ShortnerActivity,
+                "Step started — your key is being prepared…",
+                Toast.LENGTH_SHORT
+            ).show()
+            delay(CLAIM_DELAY_MS)
+
+            val destination = withContext(Dispatchers.IO) {
+                VplinkGate.resolveDestination(clean)
+                    ?: run {
+                        delay(2000)
+                        VplinkGate.resolveDestination(clean)
+                    }
+            }
+            if (destination.isNullOrEmpty()) {
+                Toast.makeText(
+                    this@ShortnerActivity,
+                    "Could not prepare the key. Tap Continue again.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            Toast.makeText(this@ShortnerActivity, "Opening your key…", Toast.LENGTH_SHORT).show()
+            closePopup()
+            portal.stopLoading()
+            portal.loadUrl(destination)
+        }
+    }
+
+    private inner class AliasBridge {
+        @JavascriptInterface
+        fun alias(value: String?) {
+            val host = runCatching { Uri.parse(portal.url ?: "").host }.getOrNull()
+            if (!isAincradHost(host)) return
+            val clean = value?.trim()?.trim('/') ?: return
+            runOnUiThread { requestKeyClaim(clean) }
         }
     }
 
@@ -319,8 +408,16 @@ class ShortnerActivity : Activity() {
 
     override fun onDestroy() {
         AincredKeySession.cancel()
+        claimJob?.cancel()
+        claimScope.cancel()
         closePopup()
         portal.destroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        /** Aincrad accepts the claim about a minute after the shortlink click. */
+        const val CLAIM_DELAY_MS = 80_000L
+        val ALIAS_RE = Regex("""vplink\.in/([A-Za-z0-9_-]{3,40})""")
     }
 }

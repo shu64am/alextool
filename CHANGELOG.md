@@ -1,5 +1,13 @@
 # AlexTool — Changelog
 
+## v1.2.43 (Build 64)
+
+- **Aincrad getkey now returns a real key.** Root cause: vplink's `/links/go` answers `{"status":"success","url":"#"}` and the gateway stays on `pending`; the key is only released by the destination vplink stored for the shortlink (`aincradmod.com/getkey?token=…`), and only after the ad step has been shown for about a minute.
+- The app now resolves that destination through vplink's origin (`eduuniversty` / `firstp` gate metadata, with the reference bypass's multi-hop referer dance) and opens it in the same WebView about 80 seconds after the shortlink appears. Aincrad then renders `completed` and the key.
+- Verified end-to-end in a real browser: 35 s/45 s/60 s waits return `anomaly`, 75 s+ returns `completed` with a real `AINCRAD-…` key.
+- The shortlink alias is picked up from navigation and from the page's loader state, so the claim timer starts even when the ad navigates away instantly.
+- Kept Aincrad's official `AINCRAD-CLIENT` key as the labelled fallback if the ad provider is down.
+
 ## v1.2.42 (Build 63)
 
 - Aincrad getkey now behaves like a real browser: `window.open()` (the ad popunder / new-tab steps) opens in its own popup WebView instead of replacing the main Aincrad page, so the shortlink tab is never lost.
