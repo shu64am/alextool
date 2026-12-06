@@ -1,14 +1,17 @@
 /*
- * AlexTool — Aincrad getkey helper (self-contained, no external runtime).
+ * AlexTool — Aincrad getkey helper.
  *
- * Flow (reverse-engineered from the working v1.2.x extension):
- *   1. Ask the remote config worker for the current getkey URL.
- *   2. Open/fetch that URL with the page's own Cloudflare clearance.
- *   3. Read the key from the result page (font-mono <code> block or an
- *      AINCRAD-… token) and present it with a copy button.
+ * Passive by design: this script never replaces the page's own navigation and
+ * never bounces the WebView to the config worker. It only
  *
- * The script is deliberately defensive: the gateway changes domains and
- * ad providers often, so every step has a retry/fallback path.
+ *   1. on a fresh getkey page (status "no_session"), taps the page's own
+ *      "Continue to Step" button once so the real flow starts,
+ *   2. watches the DOM while the user completes the ad/verification step,
+ *   3. captures the access key the moment Aincrad renders it, and
+ *   4. offers Aincrad's official fallback key if the ad provider is down.
+ *
+ * The old version navigated to a shared worker token; Aincrad answers that
+ * token with "an anomaly was detected", which is exactly what broke the flow.
  */
 (function () {
   'use strict';
@@ -17,40 +20,30 @@
   window.__alexAincradKeyLoaded = true;
 
   var CONFIG = {
-    worker: 'https://zxi-file-loader.ah4734536.workers.dev?file=zxi.txt&key=Hey&user=2',
-    // Old page rendered the key inside <code class="… font-mono …">.
-    codeKeyRe: /font-mono[^>]*>([\s\S]*?)<\/code>/i,
-    // AINCRAD-XXXX-XXXX style key, with a long single-token fallback.
-    strongKeyRe: /AINCRAD(?:-CLIENT|(?:-[A-Z0-9]{3,}){2,})/i,
-    weakKeyRe: /AINCRAD-[A-Z0-9]{8,}/i,
-    challengeRe: /just a moment|performing security verification|enable javascript and cookies|attention required/i,
-    // Aincrad publishes this key in its own Telegram when the getkey ad
+    // Aincrad publishes this key in its official Telegram when the getkey ad
     // provider is unavailable ("If you're having trouble obtaining a key").
     fallbackKey: 'AINCRAD-CLIENT',
-    anomalyRe: /an anomaly\s*\(?\d*\)?\s*was detected|please start over/i,
-    telegram: 'https://t.me/alexmodzofc',
     brand: 'THE ALEX MODZ',
-    retryDelay: 2000,
-    challengeWait: 45000,
-    domWatchMs: 120000
+    telegram: 'https://t.me/alexmodzofc',
+    strongKeyRe: /AINCRAD(?:-CLIENT|(?:-[A-Z0-9]{3,}){2,})/i,
+    weakKeyRe: /AINCRAD-[A-Z0-9]{8,}/i,
+    anomalyRe: /an anomaly\s*\(?\d*\)?\s*was detected|please start over/i,
+    continueRe: /^(continue to step|continue|get a free key|start|proceed)$/i,
+    watchMs: 180000,
+    tickMs: 900
   };
 
-  var KEY_NAMESPACE = '__alexAincradKey';
   var state = {
-    running: false,
-    retryTimer: 0,
-    domTimer: 0,
+    watchTimer: 0,
+    startedAt: 0,
+    clickedContinue: false,
+    warnedPending: false,
     overlay: null,
     key: '',
-    lastClickEl: null,
-    lastClickAt: 0,
-    lastPasswordSubmit: 0,
     toast: null
   };
 
-  function sleep(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
-  }
+  /* ---------------------------- extraction ---------------------------- */
 
   function textOf(value) {
     return String(value == null ? '' : value)
@@ -65,7 +58,12 @@
       .trim();
   }
 
-  // Match only the known AINCRAD token shapes (safe for whole-page scans).
+  function bodyText() {
+    var body = document.body;
+    if (!body) return '';
+    return body.innerText || body.textContent || '';
+  }
+
   function matchKeyToken(value) {
     var text = textOf(value);
     if (!text) return '';
@@ -73,16 +71,11 @@
     return match ? match[0] : '';
   }
 
-  // Extract from a focused element (code block, data-key, input value). Ad
-  // providers change the key format, so a single clean token is accepted even
-  // when it does not look like AINCRAD-XXXX; page-wide scans stay stricter.
   function labelledKey(value) {
     var match = textOf(value).match(
-      /(?:your\s*key|key)\s*(?:is|:|=)\s*([A-Za-z0-9][A-Za-z0-9._:-]{5,80})/i
+      /(?:your\s*access\s*key|your\s*key|key)\s*(?:is|:|=)\s*([A-Za-z0-9][A-Za-z0-9._:-]{5,80})/i
     );
     if (!match) return '';
-    // Ignore prose such as "the key is detected automatically": a real key
-    // contains a digit or is long enough to be unambiguous.
     return (/[0-9]/.test(match[1]) || match[1].length >= 12) ? match[1] : '';
   }
 
@@ -93,6 +86,7 @@
     if (match) return match[0];
     var labelled = labelledKey(text);
     if (labelled) return labelled;
+    // A single token (no prose) that contains a digit/separator, or is long.
     if (/^[A-Za-z0-9][A-Za-z0-9._:-]{5,80}$/.test(text) &&
         (/[0-9._:-]/.test(text) || text.length >= 16)) return text;
     return '';
@@ -101,7 +95,7 @@
   function extractKey(html) {
     if (!html) return '';
 
-    var codeMatch = String(html).match(CONFIG.codeKeyRe);
+    var codeMatch = String(html).match(/font-mono[^>]*>([\s\S]*?)<\/code>/i);
     if (codeMatch) {
       var fromCode = keyFromValue(codeMatch[1]);
       if (fromCode) return fromCode;
@@ -132,307 +126,41 @@
     return matchKeyToken(html);
   }
 
-  function looksLikeChallenge(value) {
-    return CONFIG.challengeRe.test(String(value || '').slice(0, 25000));
-  }
-
-  function findRedirect(html, base) {
-    var source = String(html || '');
-    var match = source.match(
-      /<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>]+)/i
+  // Prefer the live DOM (fast + avoids matching serialized page data).
+  function extractFromDom() {
+    var nodes = document.querySelectorAll(
+      'code, pre, textarea, [data-key], [data-clipboard-text], input[value], ' +
+      '#key, .key, .key-value, .keycode, .key-text, .key-box'
     );
-    if (!match) {
-      match = source.match(/location\.(?:replace|assign|href)\s*(?:=|\()\s*["']([^"']+)["']/i);
-    }
-    if (!match) return '';
-    try {
-      return new URL(match[1], base).href;
-    } catch (e) {
-      return '';
-    }
-  }
-
-  function fetchText(url) {
-    return fetch(url, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'follow',
-      headers: {
-        'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8'
-      }
-    }).then(function (response) {
-      return response.text().then(function (body) {
-        return {
-          ok: response.ok,
-          status: response.status,
-          url: response.url || url,
-          text: body || ''
-        };
-      });
-    });
-  }
-
-  function getTokenUrl() {
-    return fetchText(CONFIG.worker).then(function (result) {
-      var tokenUrl = textOf(result.text);
-      if (!/^https?:\/\//i.test(tokenUrl)) {
-        throw new Error('Key service did not return a getkey URL');
-      }
-      return tokenUrl;
-    });
-  }
-
-  function currentToken() {
-    var match = String(location.search || '').match(/[?&]token=([^&]+)/);
-    if (!match) return '';
-    try { return decodeURIComponent(match[1]); } catch (e) { return match[1]; }
-  }
-
-  function sameTokenPage(tokenUrl) {
-    try {
-      var target = new URL(tokenUrl);
-      if (target.host !== location.host || target.pathname !== location.pathname) return false;
-      var wanted = new URLSearchParams(target.search).get('token');
-      var current = new URLSearchParams(location.search).get('token');
-      return !!wanted && wanted === current;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function watchDom(interactive) {
-    if (state.domTimer) return;
-    var started = Date.now();
-    var ticks = 0;
-    state.domTimer = setInterval(function () {
-      var key = extractKey(document.documentElement ? document.documentElement.innerHTML : '');
-      if (key) {
-        clearInterval(state.domTimer);
-        state.domTimer = 0;
-        showKey(key);
-        return;
-      }
-
-      // Aincrad shows this when the vplink/ad step could not be completed.
-      var bodyText = document.body
-        ? (document.body.innerText || document.body.textContent || '')
-        : '';
-      if (CONFIG.anomalyRe.test(bodyText)) {
-        clearInterval(state.domTimer);
-        state.domTimer = 0;
-        showError(
-          'Key service unavailable',
-          'Aincrad rejected this session ("an anomaly was detected"). ' +
-          'The getkey ad provider is currently down, so use Aincrad\'s official fallback key.',
-          '', true
-        );
-        return;
-      }
-
-      // Keep advancing multi-step gateways while we wait for the key.
-      if (interactive && ++ticks % 3 === 0) {
-        autoInteract();
-      }
-
-      if (Date.now() - started > CONFIG.domWatchMs) {
-        clearInterval(state.domTimer);
-        state.domTimer = 0;
-        if (!state.key) {
-          showError(
-            'Key not found',
-            'The key did not appear. The getkey ad provider may be down - ' +
-            'you can use Aincrad\'s official fallback key.',
-            '', true
-          );
-        }
-      }
-    }, 1000);
-  }
-
-  function clickFirstButton(labels) {
-    var nodes = document.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]');
-    var now = Date.now();
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
-      var label = textOf(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '');
-      if (!labels.test(label)) continue;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
-      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue;
-      // Do not hammer the same element while a gate is loading.
-      if (state.lastClickEl === el && now - state.lastClickAt < 5000) continue;
-      state.lastClickEl = el;
-      state.lastClickAt = now;
-      setTimeout(function () {
-        try { el.click(); } catch (e) { /* ignore */ }
-      }, 700);
-      return true;
+      var key = keyFromValue(
+        el.getAttribute('data-key') ||
+        el.getAttribute('data-clipboard-text') ||
+        (el.value != null ? el.value : '') ||
+        el.textContent || ''
+      );
+      if (key) return key;
     }
-    return false;
+    return '';
   }
 
-  function autoInteract() {
-    var token = currentToken();
-    var password = document.querySelector('input[type="password"]');
-    if (password && token) {
-      try {
-        password.focus();
-        if (password.value !== token) {
-          password.value = token;
-          password.dispatchEvent(new Event('input', { bubbles: true }));
-          password.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        var form = password.closest ? password.closest('form') : null;
-        var submit = (form && form.querySelector('button, input[type="submit"]')) ||
-          document.querySelector('button[type="submit"], button');
-        var now = Date.now();
-        if (submit && now - state.lastPasswordSubmit > 15000) {
-          state.lastPasswordSubmit = now;
-          setTimeout(function () { try { submit.click(); } catch (e) {} }, 700);
-          return true;
-        }
-      } catch (e) { /* ignore */ }
-    }
-
-    return clickFirstButton(/^(unlock|continue|get key|claim|generate|verify|next|start|proceed|open|access|submit)$/i);
+  // Aincrad's React route serialises its loader state as "status","pending".
+  function statusOf() {
+    var html = document.documentElement ? document.documentElement.innerHTML : '';
+    var m = html.match(/\\?"status\\?"\s*,\s*\\?"([a-z_]+)\\?"/);
+    if (m) return m[1];
+    var body = bodyText();
+    if (CONFIG.anomalyRe.test(body)) return 'anomaly';
+    if (/step completed|your key has been generated/i.test(body)) return 'completed';
+    return '';
   }
 
-  function scheduleRetry(delay) {
-    if (state.retryTimer) clearTimeout(state.retryTimer);
-    state.retryTimer = setTimeout(function () {
-      state.retryTimer = 0;
-      runKeyFlow(false);
-    }, delay || CONFIG.retryDelay);
-  }
-
-  async function runKeyFlow(force) {
-    if (state.running && !force) return;
-    state.running = true;
-    if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = 0; }
-
-    try {
-      // Fallback for the case where the gateway's CSP blocks the worker fetch:
-      // open the worker URL itself, read the plain-text token URL, and follow it.
-      if (String(location.host || '').toLowerCase() === 'zxi-file-loader.ah4734536.workers.dev') {
-        var workerText = textOf(document.body ? (document.body.innerText || document.body.textContent) : '');
-        var workerUrl = workerText.match(/https?:\/\/[^\s"'<>]+/);
-        if (workerUrl) {
-          location.href = workerUrl[0];
-          return;
-        }
-      }
-
-      var pageHtml = document.documentElement ? document.documentElement.innerHTML : '';
-      if (looksLikeChallenge(pageHtml) || /just a moment/i.test(document.title || '')) {
-        scheduleRetry(CONFIG.retryDelay);
-        return;
-      }
-
-      var existing = extractKey(pageHtml);
-      if (existing) {
-        showKey(existing);
-        return;
-      }
-
-      if (CONFIG.anomalyRe.test(textOf(pageHtml))) {
-        showError(
-          'Key service unavailable',
-          'Aincrad rejected this session ("an anomaly was detected"). ' +
-          'The getkey ad provider is currently down, so use Aincrad\'s official fallback key.',
-          '', true
-        );
-        return;
-      }
-
-      // A page that already carries its own token is the live session. Never
-      // replace it with the worker's shared token (that token is often stale
-      // and Aincrad answers it with "an anomaly was detected").
-      if (currentToken()) {
-        closeOverlay();
-        showToast('Complete the steps if shown - the key will appear automatically');
-        watchDom(true);
-        autoInteract();
-        return;
-      }
-
-      showStatus('Connecting to key service…');
-      var tokenUrl = await getTokenUrl();
-
-      if (sameTokenPage(tokenUrl)) {
-        // We are already on the token page: never cover it with a blocking
-        // overlay, because ad/verification gates may need a real tap.
-        closeOverlay();
-        showToast('Complete the steps if shown - the key will appear automatically');
-        watchDom(true);
-        autoInteract();
-        return;
-      }
-
-      showStatus('Fetching key…');
-      var deadline = Date.now() + CONFIG.challengeWait;
-      while (Date.now() < deadline) {
-        var result = await fetchText(tokenUrl);
-        if (looksLikeChallenge(result.text)) {
-          showStatus('Verifying…');
-          await sleep(1500);
-          continue;
-        }
-
-        var key = extractKey(result.text);
-        if (key) {
-          showKey(key);
-          return;
-        }
-
-        var next = findRedirect(result.text, tokenUrl);
-        if (next && next !== tokenUrl) {
-          var nextResult = await fetchText(next);
-          if (!looksLikeChallenge(nextResult.text)) {
-            key = extractKey(nextResult.text);
-            if (key) {
-              showKey(key);
-              return;
-            }
-          }
-        }
-        break;
-      }
-
-      showStatus('Opening key page…');
-      location.href = tokenUrl;
-    } catch (error) {
-      // If we are already on a token/getkey page, stay there and drive its
-      // gate instead of bouncing to the worker.
-      if (currentToken() && !looksLikeChallenge(document.documentElement ? document.documentElement.innerHTML : '')) {
-        closeOverlay();
-        showToast('Could not reach the key service - use the page below');
-        watchDom(true);
-        autoInteract();
-        return;
-      }
-
-      // The worker has permissive CORS, but a strict CSP or an offline worker
-      // can still block the fetch. Open the worker itself as a fallback; the
-      // script then redirects to the token URL from its plain-text body.
-      if (String(location.host || '').toLowerCase() !== 'zxi-file-loader.ah4734536.workers.dev') {
-        try {
-          location.href = CONFIG.worker;
-          return;
-        } catch (e) { /* fall through to the error card */ }
-      }
-      showError('Connection error', error && error.message ? error.message : String(error), '', true);
-    } finally {
-      state.running = false;
-    }
-  }
-
-  /* ------------------------------ UI ------------------------------ */
+  /* ------------------------------- UI ---------------------------------- */
 
   function overlay() {
-    if (state.overlay && document.body && document.body.contains(state.overlay)) {
-      return state.overlay;
-    }
+    if (state.overlay && document.body && document.body.contains(state.overlay)) return state.overlay;
     if (!document.body) return null;
-
     var root = document.createElement('div');
     root.id = '__alexAincradOverlay';
     root.setAttribute('style', [
@@ -464,9 +192,7 @@
   }
 
   function closeOverlay() {
-    if (state.overlay && state.overlay.parentNode) {
-      state.overlay.parentNode.removeChild(state.overlay);
-    }
+    if (state.overlay && state.overlay.parentNode) state.overlay.parentNode.removeChild(state.overlay);
     state.overlay = null;
   }
 
@@ -493,49 +219,7 @@
     setTimeout(function () {
       if (el.parentNode) el.parentNode.removeChild(el);
       if (state.toast === el) state.toast = null;
-    }, 5000);
-  }
-
-  function showStatus(message) {
-    var card = resetCard();
-    if (!card) return;
-    card.innerHTML = '' +
-      '<div style="font-size:34px;line-height:1;margin-bottom:12px">🔑</div>' +
-      '<div style="font-size:12px;letter-spacing:.18em;color:#7dd3fc;font-weight:700">' +
-      CONFIG.brand + '</div>' +
-      '<h2 style="margin:10px 0 6px;font-size:22px">Aincrad Key</h2>' +
-      '<p style="margin:0;color:#9aa7bd;font-size:14px">' + message + '</p>' +
-      '<div style="margin:22px auto 0;width:34px;height:34px;border-radius:50%;' +
-      'border:3px solid #1e293b;border-top-color:#38bdf8;animation:__alexSpin .8s linear infinite"></div>' +
-      '<style>@keyframes __alexSpin{to{transform:rotate(360deg)}}</style>';
-  }
-
-  function showError(title, message, tokenUrl, withFallback) {
-    var card = resetCard();
-    if (!card) return;
-    card.innerHTML = '' +
-      '<div style="font-size:34px;line-height:1;margin-bottom:12px">⚠️</div>' +
-      '<div style="font-size:12px;letter-spacing:.18em;color:#7dd3fc;font-weight:700">' +
-      CONFIG.brand + '</div>' +
-      '<h2 style="margin:10px 0 6px;font-size:22px">' + title + '</h2>' +
-      '<p style="margin:0;color:#9aa7bd;font-size:14px">' + message + '</p>' +
-      button('Retry', '__alexRetry') +
-      (tokenUrl ? button('Open key page', '__alexOpen') : '') +
-      (withFallback ? button('Use official key', '__alexFallback') : '') +
-      button('Close', '__alexClose');
-    card.querySelector('#__alexRetry').onclick = function () {
-      closeOverlay();
-      runKeyFlow(true);
-    };
-    if (tokenUrl) {
-      card.querySelector('#__alexOpen').onclick = function () { location.href = tokenUrl; };
-    }
-    if (withFallback) {
-      card.querySelector('#__alexFallback').onclick = function () {
-        showKey(CONFIG.fallbackKey, { fallback: true });
-      };
-    }
-    card.querySelector('#__alexClose').onclick = closeOverlay;
+    }, 6000);
   }
 
   function formatExpiry() {
@@ -562,9 +246,7 @@
         document.execCommand('copy');
         document.body.removeChild(input);
         return true;
-      } catch (e) {
-        return false;
-      }
+      } catch (e) { return false; }
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(key).catch(fallback);
@@ -577,9 +259,7 @@
     if (!key) return;
     var isFallback = !!(meta && meta.fallback);
     state.key = key;
-    if (state.retryTimer) { clearTimeout(state.retryTimer); state.retryTimer = 0; }
-    if (state.domTimer) { clearInterval(state.domTimer); state.domTimer = 0; }
-    state.running = false;
+    if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = 0; }
 
     var card = resetCard();
     if (!card) return;
@@ -596,7 +276,7 @@
       '<div style="margin:18px 0 8px;padding:14px 12px;border-radius:12px;' +
       'background:#05070c;border:1px solid #1e2a44;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;' +
       'font-size:17px;font-weight:700;color:#7dd3fc;word-break:break-all">' +
-      key.replace(/[<>&]/g, '') + '</div>' +
+      String(key).replace(/[<>&]/g, '') + '</div>' +
       '<div style="color:#7c8aa5;font-size:12px;margin-bottom:14px">' +
       (isFallback ? 'Unlimited devices · no expiry' : 'Expires ' + formatExpiry()) + '</div>' +
       button('Copy key', '__alexCopy') +
@@ -613,18 +293,142 @@
     card.querySelector('#__alexClose').onclick = closeOverlay;
   }
 
-  /* ------------------------------ boot ------------------------------ */
+  function showError(title, message, withFallback, retry) {
+    var card = resetCard();
+    if (!card) return;
+    card.innerHTML = '' +
+      '<div style="font-size:34px;line-height:1;margin-bottom:12px">⚠️</div>' +
+      '<div style="font-size:12px;letter-spacing:.18em;color:#7dd3fc;font-weight:700">' +
+      CONFIG.brand + '</div>' +
+      '<h2 style="margin:10px 0 6px;font-size:22px">' + title + '</h2>' +
+      '<p style="margin:0;color:#9aa7bd;font-size:14px">' + message + '</p>' +
+      (retry ? button('Retry', '__alexRetry') : '') +
+      (withFallback ? button('Use official key', '__alexFallback') : '') +
+      button('Close', '__alexClose');
+    if (retry) {
+      card.querySelector('#__alexRetry').onclick = function () {
+        closeOverlay();
+        state.startedAt = Date.now();
+        state.clickedContinue = false;
+        state.warnedPending = false;
+        start();
+      };
+    }
+    if (withFallback) {
+      card.querySelector('#__alexFallback').onclick = function () {
+        showKey(CONFIG.fallbackKey, { fallback: true });
+      };
+    }
+    card.querySelector('#__alexClose').onclick = closeOverlay;
+  }
 
-  window[KEY_NAMESPACE] = {
-    run: function () { runKeyFlow(true); },
+  /* ------------------------------ flow -------------------------------- */
+
+  function findContinueButton() {
+    var nodes = document.querySelectorAll('button, a, [role="button"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      var label = textOf(el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '');
+      if (!CONFIG.continueRe.test(label)) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue;
+      return el;
+    }
+    return null;
+  }
+
+  function tick() {
+    var key = extractFromDom();
+    if (key) { showKey(key); return; }
+
+    if (CONFIG.anomalyRe.test(bodyText())) {
+      if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = 0; }
+      showError(
+        'Key service unavailable',
+        'Aincrad rejected this session ("an anomaly was detected"). ' +
+        'The getkey ad provider is down, so use Aincrad\'s official fallback key.',
+        true, true
+      );
+      return;
+    }
+
+    var status = statusOf();
+
+    if (status === 'no_session' && !state.clickedContinue) {
+      var btn = findContinueButton();
+      if (btn) {
+        state.clickedContinue = true;
+        setTimeout(function () { try { btn.click(); } catch (e) {} }, 1200);
+      }
+    } else if (status === 'pending' && !state.warnedPending) {
+      state.warnedPending = true;
+      showToast('Finish the step in the other tab — the key will appear here automatically.');
+    }
+
+    if (Date.now() - state.startedAt > CONFIG.watchMs) {
+      if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = 0; }
+      showError(
+        'Key not found',
+        'The key did not appear yet. Complete the ad/verification step, or use ' +
+        'Aincrad\'s official fallback key.',
+        true, true
+      );
+    }
+  }
+
+  function start() {
+    if (state.watchTimer) { clearInterval(state.watchTimer); state.watchTimer = 0; }
+    state.startedAt = state.startedAt || Date.now();
+
+    // If the page already renders a key, show it immediately.
+    var key = extractFromDom();
+    if (key) { showKey(key); return; }
+
+    // Worker host fallback: follow the plain-text URL once.
+    var host = String(location.host || '').toLowerCase();
+    if (host === 'zxi-file-loader.ah4734536.workers.dev') {
+      var text = bodyText();
+      var m = text.match(/https?:\/\/[^\s"'<>]+/);
+      if (m) { location.href = m[0]; return; }
+    }
+
+    // Do we already have a terminal state?
+    var status = statusOf();
+    if (status === 'anomaly') {
+      showError(
+        'Key service unavailable',
+        'Aincrad rejected this session ("an anomaly was detected"). ' +
+        'Use Aincrad\'s official fallback key.',
+        true, true
+      );
+      return;
+    }
+    if (status === 'pending') {
+      showToast('Finish the step in the other tab — the key will appear here automatically.');
+      state.warnedPending = true;
+    }
+    if (status === 'no_session') {
+      var btn = findContinueButton();
+      if (btn) {
+        state.clickedContinue = true;
+        setTimeout(function () { try { btn.click(); } catch (e) {} }, 1500);
+      }
+    }
+
+    state.watchTimer = setInterval(tick, CONFIG.tickMs);
+  }
+
+  window.__alexAincradKey = {
+    run: function () { closeOverlay(); state.startedAt = Date.now(); state.clickedContinue = false; state.warnedPending = false; start(); },
     extractKey: extractKey,
     showKey: showKey,
-    version: '2.0.0'
+    status: statusOf,
+    version: '2.1.0'
   };
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', function () { runKeyFlow(false); });
+    document.addEventListener('DOMContentLoaded', start);
   } else {
-    runKeyFlow(false);
+    start();
   }
 })();

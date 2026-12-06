@@ -1,5 +1,13 @@
 # AlexTool — Changelog
 
+## v1.2.42 (Build 63)
+
+- Aincrad getkey now behaves like a real browser: `window.open()` (the ad popunder / new-tab steps) opens in its own popup WebView instead of replacing the main Aincrad page, so the shortlink tab is never lost.
+- Rewrote `0.js` to be passive: on a fresh page it taps the page's own "Continue to Step" once, then only watches. It no longer fetches or navigates to the config worker's shared token, which Aincrad answered with "An anomaly was detected".
+- The key is captured from the live page the moment Aincrad renders it, and the script distinguishes fresh `no_session`, in-progress `pending`, `completed` and `anomaly` states.
+- If the getkey ad provider is down (`vplink` currently answers `url:"#"`), the result screen offers Aincrad's official fallback key `AINCRAD-CLIENT` (unlimited devices).
+- Removed the spoofed referer on the initial navigation so Cloudflare sees a normal direct visit.
+
 ## v1.2.41 (Build 62)
 
 - Aincrad getkey: the script now trusts the token the page already carries and never replaces a fresh session with the worker's shared (often already-used) token, which Aincrad answers with "An anomaly was detected".

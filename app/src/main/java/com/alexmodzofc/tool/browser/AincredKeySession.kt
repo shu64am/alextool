@@ -12,10 +12,11 @@ import android.webkit.WebView
  */
 internal object AincredKeySession {
     private const val GATEWAY_URL = "https://aincradmod.com/getkey"
-    private const val SPOOF_REFERER = "http://rodaemotor.com/"
 
     fun startExtensionOnly(webView: WebView) {
-        webView.loadUrl(GATEWAY_URL, mapOf("Referer" to SPOOF_REFERER))
+        // Navigate exactly like a real browser (no spoofed Referer): the page
+        // runs its own Cloudflare challenge and shortlink flow in the WebView.
+        webView.loadUrl(GATEWAY_URL)
     }
 
     fun cancel() {
