@@ -1,5 +1,14 @@
 # AlexTool — Changelog
 
+## v1.2.44 (Build 65)
+
+- **Removed every third-party/legacy piece of the key flow.** The config worker (`zxi-file-loader…`), the shared worker token, the `0.js` asset and the hardcoded vplink origin IP are gone. The key system is AlexTool's own and goes through the site's normal browser flow.
+- Key retrieval is now fully native: open `aincradmod.com/getkey`, send the same `POST /getkey.data` the page's own “Continue to Step” button sends (using the WebView's cookies), let the ad page run for the ~80 s the provider requires, then reopen the shortlink with the ad page as Referer. The VPLINK gate verifies itself and fills “Get Link” with the reward URL; the app opens that URL and reads the key from Aincrad's completed page.
+- The app evaluates only a few tiny read-only snippets (read the page text, the gate link and the displayed key). No click injection, no injected script file, no DOM rewriting, no branding injection into the page.
+- If Cloudflare blocks the automatic request, a toast asks you to tap the page's own “Continue to Step” button; the rest of the flow stays automatic.
+- The key is shown in a native AlexTool dialog with a Copy button.
+- The official `AINCRAD-CLIENT` fallback and all worker references were removed; failures now simply retry the gate.
+
 ## v1.2.43 (Build 64)
 
 - **Aincrad getkey now returns a real key.** Root cause: vplink's `/links/go` answers `{"status":"success","url":"#"}` and the gateway stays on `pending`; the key is only released by the destination vplink stored for the shortlink (`aincradmod.com/getkey?token=…`), and only after the ad step has been shown for about a minute.
