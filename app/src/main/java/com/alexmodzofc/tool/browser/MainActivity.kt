@@ -696,10 +696,6 @@ class MainActivity : AlexToolActivity(), OverlayHostActivity, SnackbarHostActivi
         startActivity(android.content.Intent(this, com.alexmodzofc.tool.settings.SettingsActivity::class.java)
             .putExtra(com.alexmodzofc.tool.settings.SettingsActivity.EXTRA_OPEN_FRAGMENT, "domain_blocker"))
     }
-    /** Opens the standalone direct Aincrad extension portal. */
-    fun onMenuAincredKey() {
-        startActivity(android.content.Intent(this, ShortnerActivity::class.java))
-    }
     // v1.2.26: UserScripts manager is now reachable straight from the overflow menu — users
     // asked for it outside Settings. It opens the same manager screen that the UserScripts
     // pane inside Settings uses, so add/edit/delete/enable behaviour is identical.

@@ -105,12 +105,6 @@
         </activity>
 
         <activity
-            android:name=".browser.ShortnerActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
-
-        <activity
             android:name=".settings.SettingsActivity"
             android:exported="false"
             android:configChanges="uiMode|screenSize|smallestScreenSize|screenLayout|orientation"

@@ -1,5 +1,9 @@
 # AlexTool — Changelog
 
+## v1.2.45 (Build 66)
+
+- **Removed the Aincrad key feature completely.** The “Aincred Key” menu entry, the dedicated portal screen, its activity, assets and every line of related code are gone. AlexTool no longer contains the Aincrad/vplink key flow, its ad-step logic, or any of its scripts.
+
 ## v1.2.44 (Build 65)
 
 - **Removed every third-party/legacy piece of the key flow.** The config worker (`zxi-file-loader…`), the shared worker token, the `0.js` asset and the hardcoded vplink origin IP are gone. The key system is AlexTool's own and goes through the site's normal browser flow.

@@ -15,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
@@ -137,7 +136,6 @@ internal class BrowserMenuActions(
     val onDisableQuiverGuardForSite: () -> Unit,
     val onLinkToolkit: () -> Unit,
     val onDomainBlocker: () -> Unit,
-    val onAincredKey: () -> Unit,
     val onUserscripts: () -> Unit
 )
 
@@ -210,7 +208,6 @@ internal fun MainActivity.buildMenuActions(dismiss: () -> Unit): BrowserMenuActi
     onDisableQuiverGuardForSite = { dismiss(); onMenuDisableQuiverGuardForSite() },
     onLinkToolkit = { dismiss(); onMenuLinkToolkit() },
     onDomainBlocker = { dismiss(); onMenuDomainBlocker() },
-    onAincredKey = { dismiss(); onMenuAincredKey() },
     onUserscripts = { dismiss(); onMenuUserscripts() }
 )
 
@@ -396,7 +393,6 @@ private fun BrowserMenuContent(
         MenuDivider()
         MenuItemRow(Icons.Filled.Link, stringResource(R.string.menu_link_toolkit), onClick = actions.onLinkToolkit)
         MenuItemRow(Icons.Filled.Block, stringResource(R.string.menu_domain_blocker), onClick = actions.onDomainBlocker)
-        MenuItemRow(Icons.Filled.Key, stringResource(R.string.menu_aincred_key), onClick = actions.onAincredKey)
         MenuItemRow(
             Icons.Filled.Code,
             stringResource(R.string.extra_user_scripts),

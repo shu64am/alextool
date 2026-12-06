@@ -22,8 +22,8 @@ android {
         applicationId = "com.alexmodzofc.tool"
         minSdk = 26
         targetSdk = 37
-        versionCode = 65
-        versionName = "1.2.44"
+        versionCode = 66
+        versionName = "1.2.45"
     }
 
     val hasSigningConfig = localProperties.getProperty("signingConfig.storePassword") != null
